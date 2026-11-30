@@ -34,8 +34,11 @@ from PIL import Image
 
 OLD = "rustdesk"
 ICON_SIZES = (32, 48, 64, 128, 256, 512)
-# Seul fichier qui garde l'ancien nom : le programme le charge sous ce nom précis.
+# Fichiers qui gardent l'ancien nom : le programme les charge sous ces chemins précis
+# (le second est écrit en dur dans libs/scrap/src/common/drmtap_dl.rs).
 KEEP = ("lib/librustdesk.so",)
+DRM_DIR = "usr/lib/rustdesk"
+DRM_MARKER = b"/usr/lib/rustdesk/libdrmtap.so.0"
 
 
 def die(msg: str) -> None:
@@ -68,6 +71,9 @@ def main() -> None:
     ap.add_argument("--deb", required=True, help="paquet .deb produit par build.py")
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--unattended", action="store_true",
+                    help="variante « sans surveillance » (capture DRM/KMS) : exige libdrmtap dans le "
+                         "paquet ; sans cette option, exige au contraire son absence")
     ap.add_argument("--skip-brand-check", action="store_true",
                     help="essais seulement : ne vérifie pas que le serveur et la clé sont dans le programme")
     args = ap.parse_args()
@@ -124,12 +130,18 @@ def main() -> None:
                        if p.is_file() and not p.is_symlink() and deb not in p.parents)
         size_kib = (sum(p.stat().st_size for p in files) + 1023) // 1024
         c = (deb / "control").read_text(encoding="utf-8")
-        c = set_field(c, "Package", low)
+        # « rustdesk » devient <nom> partout : le nom du paquet, et pour la variante sans
+        # surveillance ses lignes Conflicts/Replaces/Provides (elle remplace le paquet standard).
+        c = c.replace(OLD, low)
+        package = re.search(r"^Package: (\S+)$", c, flags=re.M).group(1)
+        if package != (f"{low}-unattended-wayland" if args.unattended else low):
+            die(f"nom de paquet inattendu « {package} » pour cette variante")
         c = set_field(c, "Version", args.version)
         c = set_field(c, "Maintainer", app["company"])
         homepage = cfg.get("legal", {}).get("source_url") or "https://rustdesk.com"
         c = set_field(c, "Homepage", homepage)
-        c = set_field(c, "Description", app["description"])
+        c = set_field(c, "Description", app["description"]
+                      + (" (accès sans surveillance sous Wayland)" if args.unattended else ""))
         c = re.sub(r"^Installed-Size:.*\n", "", c, flags=re.M)
         c = c.rstrip("\n") + f"\nInstalled-Size: {size_kib}\n"
         (deb / "control").write_text(c, encoding="utf-8")
@@ -139,14 +151,24 @@ def main() -> None:
 
         # --- contrôles : plus aucun « rustdesk » dans les noms ni dans les textes
         left = [p.relative_to(root).as_posix() for p in root.rglob("*")
-                if OLD in p.name.lower() and not p.as_posix().endswith(KEEP)]
+                if OLD in p.name.lower() and not p.as_posix().endswith(KEEP)
+                and not p.relative_to(root).as_posix().startswith(DRM_DIR)]
         for p in [*deb.iterdir(), *apps.glob("*.desktop"), svc]:
             if p.name != "md5sums" and OLD in p.read_text(encoding="utf-8").replace(homepage, "").lower():
                 left.append(f"{p.relative_to(root).as_posix()} (contenu)")
         if left:
             die("il reste des références à « rustdesk » : " + ", ".join(left))
+        # --- contrôles : la bonne variante. Le paquet standard ne doit jamais contenir la
+        # capture sans autorisation, et la variante sans surveillance doit vraiment l'avoir.
+        lib = (appdir / KEEP[0]).read_bytes()
+        has_so = (root / DRM_DIR / "libdrmtap.so.0").exists()
+        has_code = DRM_MARKER in lib
+        if args.unattended and not (has_so and has_code):
+            die(f"variante sans surveillance incomplète (libdrmtap dans le paquet : {has_so}, "
+                f"capture DRM compilée : {has_code})")
+        if not args.unattended and (has_so or has_code):
+            die("le paquet standard contient la capture DRM/KMS : il doit être fabriqué sans --drm")
         if not args.skip_brand_check:
-            lib = (appdir / KEEP[0]).read_bytes()
             for label, value in (("nom", name), ("serveur", cfg["server"]["host"]), ("clé", cfg["server"]["key"])):
                 if value.encode() not in lib:
                     die(f"le programme compilé ne contient pas le {label} « {value} » : "

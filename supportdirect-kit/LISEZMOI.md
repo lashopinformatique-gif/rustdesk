@@ -62,6 +62,27 @@ paquet peut cohabiter avec un RustDesk officiel.
 Si la fabrication Linux échoue, le brouillon de version sort quand même avec les
 fichiers Windows, et ses notes signalent l'absence du `.deb`.
 
+### Variante « sans surveillance » (Wayland)
+
+Fichier : `SupportDirect-sans-surveillance-<version>-x86_64.deb` (paquet
+`supportdirect-unattended-wayland`). Elle remplace le paquet standard : on installe
+l'un ou l'autre.
+
+Sous Wayland (Ubuntu 25.10 et plus récent n'offrent plus Xorg), le paquet standard
+ne peut montrer l'écran que si la personne devant le poste accepte le partage. Cette
+variante contient en plus la capture DRM/KMS de RustDesk : le service, qui tourne en
+root, lit l'écran directement par la carte graphique (bibliothèque `libdrmtap`,
+installée dans `/usr/lib/rustdesk/`, chemin écrit en dur dans le programme). Il n'y a
+donc plus de fenêtre d'autorisation, et la connexion fonctionne à l'écran de
+connexion, après un redémarrage.
+
+À installer **seulement sur les postes de La Shop**, jamais chez un client : la
+fenêtre d'autorisation de Wayland est une protection, et cette variante la contourne
+volontairement. RustDesk la distribue aussi à part, sous le nom
+`rustdesk-unattended-wayland`, encore en version d'essai (nov. 2026). `linux_deb.py`
+refuse de fabriquer un paquet standard qui contiendrait cette capture, et une
+variante sans surveillance qui ne la contiendrait pas.
+
 ## Serveur
 
 Le serveur SupportDirect (annuaire `hbbs` et relais `hbbr`) tourne sur le VPS de

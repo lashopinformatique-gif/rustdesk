@@ -9,6 +9,8 @@
 #              SupportDirect-<version>-x86_64.exe (installeur auto-extractible)
 #              SupportDirect-<version>-x86_64.msi (pour déploiement silencieux)
 #              SupportDirect-<version>-x86_64.deb (Ubuntu, Debian, Mint...)
+#              SupportDirect-sans-surveillance-<version>-x86_64.deb (postes de
+#              La Shop sous Wayland : accès sans personne devant l'écran)
 #  Publier   : tester le brouillon, puis "Publish release" sur GitHub.
 #              Voir supportdirect-kit/LISEZMOI.md.
 # ============================================================
@@ -236,10 +238,24 @@ jobs:
   # ---------- Linux x64 (.deb) ----------
   # Même recette que le job build-rustdesk-linux de flutter-build.yml (x86_64
   # seulement), suivie de linux_deb.py qui met le paquet à la marque.
+  #
+  # Deux variantes :
+  #  - standard : sous Wayland, la personne devant le poste doit accepter le
+  #    partage d'écran (c'est le paquet à donner aux clients) ;
+  #  - sans-surveillance : même recette que le job build-rustdesk-linux-drm de
+  #    flutter-build.yml. Le service lit l'écran directement (DRM/KMS, via
+  #    libdrmtap), donc sans fenêtre d'autorisation, y compris à l'écran de
+  #    connexion. Paquet distinct, à installer seulement sur ses propres postes.
   build-linux-x64:
-    name: SupportDirect Linux x64
+    name: SupportDirect Linux x64 (${{ matrix.variant }})
     needs: [generate-bridge]
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: standard, drm: false, suffix: "" }
+          - { variant: sans-surveillance, drm: true, suffix: "-sans-surveillance" }
     env:
       TARGET: x86_64-unknown-linux-gnu
     steps:
@@ -313,6 +329,24 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      # Le meson du conteneur est trop ancien pour libdrmtap : on la compile ici,
+      # à la version épinglée dans build.py, et le conteneur la reçoit par
+      # DRMTAP_PREBUILT_DIR.
+      - name: Build libdrmtap
+        if: matrix.drm
+        shell: bash
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+
       # Compilé dans un conteneur Ubuntu 18.04 pour que le programme tourne
       # aussi sur les distributions plus anciennes (glibc).
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
@@ -380,7 +414,22 @@ jobs:
             # start build
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
-            cargo build --locked --lib --features hwcodec,flutter,unix-file-copy-paste --release
+            if [ "${{ matrix.drm }}" = "true" ]; then
+              export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
+              BUILD_FLAGS="--drm --hwcodec --unix-file-copy-paste"
+              # build.py donne la liste des fonctions : la compilation et l'empaquetage ne peuvent pas diverger
+              FEATURES=$(python3 ./build.py --flutter $BUILD_FLAGS --print-features)
+              for want in drm drm-wake; do
+                case ",$FEATURES," in
+                  *",$want,"*) ;;
+                  *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
+                esac
+              done
+            else
+              BUILD_FLAGS=""
+              FEATURES=hwcodec,flutter,unix-file-copy-paste
+            fi
+            cargo build --locked --lib --features "$FEATURES" --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -398,24 +447,24 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=amd64
-            python3 ./build.py --flutter --skip-cargo
-            ls -l rustdesk-*.deb
+            python3 ./build.py --flutter $BUILD_FLAGS --skip-cargo
+            ls -l rustdesk*.deb
 
       # Le paquet sort sous le nom « rustdesk » : linux_deb.py renomme tout
       # (programme, service, lanceurs, icônes) et refuse de continuer si le
       # programme compilé ne contient pas le serveur et la clé de SupportDirect.
       - name: Rebrand the .deb package
         run: |
-          deb=$(ls rustdesk-*.deb | head -1)
+          deb=$(ls rustdesk*.deb | head -1)
           python3 supportdirect-kit/linux_deb.py --config supportdirect-kit/supportdirect.toml \
-            --deb "$deb" --version "${VERSION}" \
-            --out "./Output/${OUTPUT_NAME}-${VERSION}-x86_64.deb"
+            --deb "$deb" --version "${VERSION}" ${{ matrix.drm && '--unattended' || '' }} \
+            --out "./Output/${OUTPUT_NAME}${{ matrix.suffix }}-${VERSION}-x86_64.deb"
           dpkg-deb -I ./Output/*.deb
 
       - name: Upload SupportDirect package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: SupportDirect-linux-x64
+          name: SupportDirect-linux${{ matrix.suffix }}-x64
           path: ./Output
           if-no-files-found: error
 
@@ -457,9 +506,9 @@ jobs:
             gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
           done
           notes="Brouillon fabriqué automatiquement (commit ${GITHUB_SHA::7}). À tester avant de cliquer « Publish release »."
-          if ! ls ./Output/*.deb >/dev/null 2>&1; then
-            notes="${notes} ATTENTION : la fabrication Linux a échoué, ce brouillon ne contient pas le .deb."
-            echo "::warning::Fabrication Linux en échec : brouillon créé sans le .deb."
+          if [ "$(ls ./Output/*.deb 2>/dev/null | wc -l)" -lt 2 ]; then
+            notes="${notes} ATTENTION : une fabrication Linux a échoué, il manque au moins un .deb dans ce brouillon."
+            echo "::warning::Fabrication Linux en échec : il manque au moins un .deb dans le brouillon."
           fi
           gh release create "${tag}" ./Output/* --draft --target "${GITHUB_SHA}" \
             --repo "${GITHUB_REPOSITORY}" --title "SupportDirect ${VERSION}" --notes "${notes}"
