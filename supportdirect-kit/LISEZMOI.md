@@ -83,6 +83,18 @@ volontairement. RustDesk la distribue aussi à part, sous le nom
 refuse de fabriquer un paquet standard qui contiendrait cette capture, et une
 variante sans surveillance qui ne la contiendrait pas.
 
+Réglages d'un poste en accès sans surveillance (vérifiés sur Ubuntu 26.04, nov. 2026) :
+
+1. Définir un mot de passe permanent dans SupportDirect (Paramètres, Sécurité).
+2. Laisser Ubuntu gérer la veille de l'écran : SupportDirect le réveille à la
+   connexion. Désactiver en revanche le minuteur d'arrêt intégré de l'écran : un
+   écran qui s'éteint seul coupe le signal, la carte graphique n'a plus d'image à
+   lire, et la fenêtre d'autorisation de Wayland revient.
+3. Sans écran branché, même effet : mettre un adaptateur « faux écran » HDMI ou
+   DisplayPort.
+4. Après un redémarrage, le poste est joignable dès l'écran de connexion. En Wi-Fi,
+   compter une trentaine de secondes, le temps que le réseau se reconnecte.
+
 ## Serveur
 
 Le serveur SupportDirect (annuaire `hbbs` et relais `hbbr`) tourne sur le VPS de
